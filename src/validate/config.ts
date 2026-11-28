@@ -7,6 +7,8 @@ export interface ValidationReport {
 }
 
 const RESERVED_COMMANDS: readonly string[] = ['-h', '--help', '--version', '-v'];
+/** Arg names / aliases taken by the global `--help` / `-h` / `--version` / `-v`. */
+const RESERVED_ARG_NAMES: ReadonlySet<string> = new Set(['help', 'h', 'version', 'v']);
 const MAX_DEPTH = 8;
 const VALID_COLORS: ReadonlySet<string> = new Set<ColorName>([
   'black',
@@ -24,7 +26,7 @@ export function validateConfig(config: CLIConfig): ValidationReport {
   const errors: ConfigError[] = [];
   const warnings: ConfigError[] = [];
 
-  walkMenu(config.menu, [], 0, errors, warnings);
+  walkMenu(config.menu, [], 0, errors, warnings, new Set<string>());
 
   if (config.theme) {
     validateTheme(config.theme, errors);
@@ -39,6 +41,9 @@ function walkMenu(
   depth: number,
   errors: ConfigError[],
   warnings: ConfigError[],
+  // Shared across the whole tree: argv routing finds a command by name, so the
+  // same command in two submenus would make one of them unreachable.
+  seenCommands: Set<string>,
 ): void {
   if (depth > MAX_DEPTH) {
     warnings.push(
@@ -49,8 +54,6 @@ function walkMenu(
       ),
     );
   }
-
-  const seenCommands = new Set<string>();
 
   for (let index = 0; index < menu.length; index++) {
     const node = menu[index];
@@ -71,7 +74,7 @@ function walkMenu(
           new ConfigError('empty_children', nodePath, 'Submenu vazio (children: []) não é permitido.'),
         );
       } else {
-        walkMenu(branch.children, nodePath, depth + 1, errors, warnings);
+        walkMenu(branch.children, nodePath, depth + 1, errors, warnings, seenCommands);
       }
       continue;
     }
@@ -92,13 +95,13 @@ function walkMenu(
           new ConfigError(
             'duplicate_command',
             nodePath,
-            `Comando "${leaf.command}" duplicado entre siblings.`,
+            `Comando "${leaf.command}" duplicado no menu (cada comando precisa ser único para o roteamento por argv).`,
           ),
         );
       }
       seenCommands.add(leaf.command);
       if (hasArgs) {
-        validateLeafArgs((node as { args: unknown }).args, nodePath, warnings);
+        validateLeafArgs((node as { args: unknown }).args, nodePath, errors, warnings);
       }
       continue;
     }
@@ -127,19 +130,51 @@ function walkMenu(
 function validateLeafArgs(
   args: unknown,
   nodePath: readonly string[],
+  errors: ConfigError[],
   warnings: ConfigError[],
 ): void {
   if (typeof args !== 'object' || args === null) return;
+  const names = new Set(Object.keys(args));
+  const aliases = new Set<string>();
   for (const [name, raw] of Object.entries(args as Record<string, unknown>)) {
     if (typeof raw !== 'object' || raw === null) continue;
-    const def = raw as { required?: unknown; prompt?: unknown; default?: unknown };
+    const def = raw as { required?: unknown; prompt?: unknown; default?: unknown; alias?: unknown };
+    const argPath = [...nodePath, name];
+
+    if (RESERVED_ARG_NAMES.has(name)) {
+      errors.push(
+        new ConfigError(
+          'reserved_arg',
+          argPath,
+          `Argumento "${name}" é reservado para --help / --version.`,
+        ),
+      );
+    }
+
+    if (def.alias !== undefined) {
+      const alias = def.alias;
+      let problem: string | undefined;
+      if (typeof alias !== 'string' || [...alias].length !== 1) {
+        problem = 'alias deve ter exatamente 1 caractere';
+      } else if (RESERVED_ARG_NAMES.has(alias)) {
+        problem = `alias "-${alias}" é reservado para -h / -v`;
+      } else if (aliases.has(alias) || names.has(alias)) {
+        problem = `alias "-${alias}" já é usado por outro argumento`;
+      }
+      if (problem !== undefined) {
+        errors.push(new ConfigError('invalid_alias', argPath, `Argumento "${name}": ${problem}.`));
+      } else if (typeof alias === 'string') {
+        aliases.add(alias);
+      }
+    }
+
     // A required arg that never prompts and has no default can never be filled
     // through the interactive menu — warn so it isn't a silent undefined.
     if (def.required === true && def.prompt === false && def.default === undefined) {
       warnings.push(
         new ConfigError(
           'required_never_prompted',
-          [...nodePath, name],
+          argPath,
           `Argumento "${name}" é required com prompt:false e sem default — nunca será preenchido no menu interativo.`,
         ),
       );

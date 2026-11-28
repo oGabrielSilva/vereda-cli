@@ -2,12 +2,19 @@ import mri from 'mri';
 import type { ArgDef, ArgsSchema } from '../types.js';
 
 /**
+ * Flags handled by `run` itself (`--help` / `-h`, `--version` / `-v`). They are
+ * never reported as unknown flags and never land in `rest`.
+ */
+export const GLOBAL_FLAGS: ReadonlySet<string> = new Set(['help', 'h', 'version', 'v']);
+
+/**
  * Result of coercing argv against an args schema.
  *
  * `args` holds the declared, coerced values (undefined entries omitted).
- * `_` holds the raw positionals after the command token.
+ * `positionals` holds the raw positionals after the command token.
  * `rest` holds flags present in argv but not declared in the schema — always
  * empty when `strict` is true (an undeclared flag is an error there instead).
+ * `missing` lists required args that were absent (only with `allowMissingRequired`).
  */
 export type CoerceResult =
   | {
@@ -15,6 +22,7 @@ export type CoerceResult =
       readonly args: Record<string, unknown>;
       readonly positionals: string[];
       readonly rest: Record<string, unknown>;
+      readonly missing: string[];
     }
   | { readonly kind: 'arg-error'; readonly argName: string; readonly reason: string };
 
@@ -29,6 +37,11 @@ export interface CoerceOptions {
    * strip the command token(s) that `route-args` already consumed. Defaults to 0.
    */
   readonly dropPositionals?: number;
+  /**
+   * When true, a missing required arg is reported in `missing` instead of being
+   * an error, so an interactive caller can prompt for it. Defaults to false.
+   */
+  readonly allowMissingRequired?: boolean;
 }
 
 /**
@@ -49,39 +62,44 @@ export function coerceArgsAgainstSchema(
 
   const booleanKeys: string[] = [];
   const stringKeys: string[] = [];
-  const defaults: Record<string, unknown> = {};
+  const alias: Record<string, string> = {};
 
   for (const [name, def] of entries) {
+    // Numbers are read as strings and validated in coerceOne, so "abc" or "1e"
+    // become a clear error instead of whatever mri guesses.
     if (def.type === 'boolean') booleanKeys.push(name);
     else stringKeys.push(name);
-    if (def.type === 'string' && def.default !== undefined) {
-      defaults[name] = def.default;
-    }
+    if (def.alias !== undefined) alias[def.alias] = name;
   }
 
   const parsed = mri<Record<string, unknown>>([...argv], {
     boolean: booleanKeys,
     string: stringKeys,
-    default: defaults,
+    alias,
   });
 
   const args: Record<string, unknown> = {};
+  const missing: string[] = [];
   for (const [name, def] of entries) {
-    const value = coerceOne(name, def, parsed[name]);
+    const value = coerceOne(name, def, parsed[name], options.allowMissingRequired === true);
     if ('error' in value) {
       return { kind: 'arg-error', argName: name, reason: value.error };
+    }
+    if ('missing' in value) {
+      missing.push(name);
+      continue;
     }
     if (value.value !== undefined) {
       args[name] = value.value;
     }
   }
 
-  const declared = new Set(entries.map(([name]) => name));
+  const known = new Set<string>([...entries.map(([name]) => name), ...Object.keys(alias)]);
   const rest: Record<string, unknown> = {};
   for (const key of Object.keys(parsed)) {
-    if (key === '_' || declared.has(key)) continue;
+    if (key === '_' || known.has(key) || GLOBAL_FLAGS.has(key)) continue;
     if (strict) {
-      return { kind: 'arg-error', argName: key, reason: `Flag desconhecida: --${key}` };
+      return { kind: 'arg-error', argName: key, reason: `Flag desconhecida: ${flagName(key)}` };
     }
     rest[key] = parsed[key];
   }
@@ -89,23 +107,32 @@ export function coerceArgsAgainstSchema(
   const rawPositionals = Array.isArray(parsed._) ? parsed._.map(String) : [];
   const positionals = rawPositionals.slice(dropPositionals);
 
-  return { kind: 'ok', args, positionals, rest };
+  return { kind: 'ok', args, positionals, rest, missing };
 }
 
-type CoerceOne = { value: unknown } | { error: string };
+function flagName(key: string): string {
+  return key.length === 1 ? `-${key}` : `--${key}`;
+}
 
-function coerceOne(name: string, def: ArgDef, raw: unknown): CoerceOne {
+type CoerceOne = { value: unknown } | { error: string } | { missing: true };
+
+function coerceOne(name: string, def: ArgDef, raw: unknown, allowMissing: boolean): CoerceOne {
   const isRequired = 'required' in def && def.required === true;
   const isMissing = raw === undefined || raw === null || raw === '';
 
   if (isMissing) {
-    if (isRequired) {
-      return { error: `Argumento obrigatório ausente: --${name}.` };
-    }
-    if (def.type === 'string' && def.default !== undefined) {
+    if ((def.type === 'string' || def.type === 'number') && def.default !== undefined) {
       return { value: def.default };
     }
+    if (isRequired) {
+      if (allowMissing) return { missing: true };
+      return { error: `Argumento obrigatório ausente: --${name}.` };
+    }
     return { value: undefined };
+  }
+
+  if (Array.isArray(raw)) {
+    return { error: `--${name} foi informado mais de uma vez.` };
   }
 
   switch (def.type) {
@@ -116,6 +143,13 @@ function coerceOne(name: string, def: ArgDef, raw: unknown): CoerceOne {
         return { error: `Valor inválido para --${name}.` };
       }
       return { value: typeof raw === 'string' ? raw : String(raw) };
+    }
+    case 'number': {
+      const n = parseNumber(raw);
+      if (n === undefined) {
+        return { error: `Valor inválido para --${name} (esperado um número).` };
+      }
+      return { value: n };
     }
     case 'enum': {
       if (typeof raw !== 'string') {
@@ -129,4 +163,12 @@ function coerceOne(name: string, def: ArgDef, raw: unknown): CoerceOne {
       return { value: raw };
     }
   }
+}
+
+/** Parse a finite number from user input; `undefined` when it is not one. */
+export function parseNumber(raw: unknown): number | undefined {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : undefined;
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined;
+  const n = Number(raw.trim());
+  return Number.isFinite(n) ? n : undefined;
 }

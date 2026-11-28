@@ -12,7 +12,8 @@ const mocks = vi.hoisted(() => ({
     error: vi.fn(),
   })),
   updateSettings: vi.fn(),
-  isCancel: vi.fn(() => false),
+  isCancel: vi.fn((_value: unknown): boolean => false),
+  text: vi.fn(),
 }));
 
 vi.mock('../src/runtime/render-menu.js', () => ({
@@ -25,8 +26,9 @@ vi.mock('@clack/prompts', () => ({
   spinner: mocks.spinner,
   updateSettings: mocks.updateSettings,
   isCancel: mocks.isCancel,
-  text: vi.fn(),
+  text: mocks.text,
   select: vi.fn(),
+  multiselect: vi.fn(),
 }));
 
 const { run } = await import('../src/runtime/run.js');
@@ -285,7 +287,213 @@ describe('run — theme is applied (updateSettings called)', () => {
     };
     await run(cfg, ['x']);
     expect(mocks.updateSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ messages: { cancel: 'Pare!' } }),
+      expect.objectContaining({ messages: { cancel: 'Pare!', error: 'Algo deu errado.' } }),
+    );
+  });
+});
+
+const stdoutText = (): string => stdout.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+const stderrText = (): string => stderr.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+
+function withTty<T>(fn: () => Promise<T>): Promise<T> {
+  const origStdin = process.stdin.isTTY;
+  const origStdout = process.stdout.isTTY;
+  Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+  Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+  return fn().finally(() => {
+    Object.defineProperty(process.stdin, 'isTTY', { value: origStdin, configurable: true });
+    Object.defineProperty(process.stdout, 'isTTY', { value: origStdout, configurable: true });
+  });
+}
+
+describe('run — auto mode in a TTY routes a known command directly', () => {
+  it('runs the leaf without opening the menu', async () => {
+    const action = vi.fn();
+    const cfg: CLIConfig = {
+      name: 'mycli',
+      menu: [
+        { label: 'Build', command: 'build', args: { watch: { type: 'boolean' } }, action },
+      ],
+    };
+    const code = await withTty(() => run(cfg, ['build', '--watch']));
+    expect(code).toBe(0);
+    expect(mocks.navigateMenu).not.toHaveBeenCalled();
+    expect(action.mock.calls[0]?.[0].args).toEqual({ watch: true });
+  });
+
+  it('prompts for a missing required arg instead of failing', async () => {
+    const action = vi.fn();
+    mocks.text.mockResolvedValueOnce('dist');
+    const cfg: CLIConfig = {
+      name: 'mycli',
+      menu: [
+        {
+          label: 'Build',
+          command: 'build',
+          args: { out: { type: 'string', required: true } },
+          action,
+        },
+      ],
+    };
+    const code = await withTty(() => run(cfg, ['build']));
+    expect(code).toBe(0);
+    expect(mocks.text).toHaveBeenCalledOnce();
+    expect(action.mock.calls[0]?.[0].args).toEqual({ out: 'dist' });
+  });
+
+  it('returns 130 when the missing-arg prompt is cancelled', async () => {
+    const cancelValue = Symbol('cancel');
+    mocks.text.mockResolvedValueOnce(cancelValue);
+    mocks.isCancel.mockImplementation((v: unknown) => v === cancelValue);
+    const action = vi.fn();
+    const cfg: CLIConfig = {
+      name: 'mycli',
+      menu: [
+        {
+          label: 'Build',
+          command: 'build',
+          args: { out: { type: 'string', required: true } },
+          action,
+        },
+      ],
+    };
+    const code = await withTty(() => run(cfg, ['build']));
+    expect(code).toBe(130);
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  it('still fails a required arg with prompt:false', async () => {
+    const cfg: CLIConfig = {
+      name: 'mycli',
+      menu: [
+        {
+          label: 'Build',
+          command: 'build',
+          args: { token: { type: 'string', required: true, prompt: false } },
+          action: noop,
+        },
+      ],
+    };
+    const code = await withTty(() => run(cfg, ['build']));
+    expect(code).toBe(1);
+    expect(mocks.text).not.toHaveBeenCalled();
+  });
+
+  it('returns 1 on unknown command instead of silently opening the menu', async () => {
+    const cfg: CLIConfig = { name: 'mycli', menu: [{ label: 'X', command: 'x', action: noop }] };
+    const code = await withTty(() => run(cfg, ['bogus']));
+    expect(code).toBe(1);
+    expect(mocks.navigateMenu).not.toHaveBeenCalled();
+    expect(stderrText()).toContain('Comando desconhecido: bogus');
+  });
+
+  it('opens the menu when argv has no command', async () => {
+    mocks.navigateMenu.mockResolvedValueOnce({ kind: 'exited' });
+    const cfg: CLIConfig = { name: 'mycli', menu: [{ label: 'X', command: 'x', action: noop }] };
+    const code = await withTty(() => run(cfg, []));
+    expect(code).toBe(0);
+    expect(mocks.navigateMenu).toHaveBeenCalledOnce();
+  });
+});
+
+describe('run — flags without a command (non-TTY)', () => {
+  it('returns 1 and prints help to stderr', async () => {
+    const cfg: CLIConfig = { name: 'mycli', menu: [{ label: 'X', command: 'x', action: noop }] };
+    const code = await run(cfg, ['--verbose']);
+    expect(code).toBe(1);
+    expect(stderrText()).toContain('Uso: mycli');
+  });
+});
+
+describe('run — --help', () => {
+  const cfg: CLIConfig = {
+    name: 'mycli',
+    menu: [
+      {
+        label: 'Deploy',
+        hint: 'sobe a build',
+        command: 'deploy',
+        args: {
+          env: { type: 'enum', options: ['prod', 'staging'], required: true },
+          region: { type: 'string', default: 'us-east-1' },
+          dry: { type: 'boolean', alias: 'd' },
+        },
+        action: vi.fn(),
+      },
+    ],
+  };
+
+  it.each([['--help'], ['-h']])('%s with no command prints the command list (exit 0)', async (flag) => {
+    const code = await run(cfg, [flag]);
+    expect(code).toBe(0);
+    expect(stdoutText()).toContain('Uso: mycli <comando>');
+    expect(stdoutText()).toContain('deploy');
+  });
+
+  it('<command> --help prints that leaf’s options and does not run it', async () => {
+    const code = await run(cfg, ['deploy', '--help']);
+    expect(code).toBe(0);
+    const out = stdoutText();
+    expect(out).toContain('Uso: mycli deploy');
+    expect(out).toContain('--env <prod|staging>');
+    expect(out).toContain('obrigatório');
+    expect(out).toContain('--region <texto>');
+    expect(out).toContain('padrão: us-east-1');
+    expect(out).toContain('-d, --dry');
+    const leaf = cfg.menu[0] as unknown as { action: ReturnType<typeof vi.fn> };
+    expect(leaf.action).not.toHaveBeenCalled();
+  });
+
+  it('works in a TTY too (does not open the menu)', async () => {
+    const code = await withTty(() => run(cfg, ['--help']));
+    expect(code).toBe(0);
+    expect(mocks.navigateMenu).not.toHaveBeenCalled();
+  });
+
+  it('unknown command with --help is an error', async () => {
+    const code = await run(cfg, ['nope', '--help']);
+    expect(code).toBe(1);
+  });
+});
+
+describe('run — --version', () => {
+  it.each([['--version'], ['-v']])('%s prints config.version (exit 0)', async (flag) => {
+    const cfg: CLIConfig = { name: 'mycli', version: '1.2.3', menu: [{ label: 'X', command: 'x', action: noop }] };
+    const code = await run(cfg, [flag]);
+    expect(code).toBe(0);
+    expect(stdoutText()).toBe('1.2.3\n');
+  });
+
+  it('is an error when no version was configured', async () => {
+    const cfg: CLIConfig = { name: 'mycli', menu: [{ label: 'X', command: 'x', action: noop }] };
+    const code = await run(cfg, ['--version']);
+    expect(code).toBe(1);
+  });
+});
+
+describe('run — Ctrl+C during an argv-routed action', () => {
+  it('returns 130 and prints the cancel message', async () => {
+    const cfg: CLIConfig = {
+      name: 'mycli',
+      mode: 'argv-only',
+      menu: [{ label: 'Long', command: 'long', action: () => new Promise<void>(() => undefined) }],
+    };
+    const pending = run(cfg, ['long']);
+    await new Promise((r) => setTimeout(r, 0));
+    process.emit('SIGINT');
+    expect(await pending).toBe(130);
+    expect(mocks.cancel).toHaveBeenCalledWith('Operação cancelada.');
+  });
+});
+
+describe('run — default pt-BR messages reach @clack/prompts', () => {
+  it('calls updateSettings even without a theme', async () => {
+    const cfg: CLIConfig = { name: 'mycli', mode: 'argv-only', menu: [{ label: 'X', command: 'x', action: noop }] };
+    await run(cfg, ['x']);
+    expect(mocks.updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messages: { cancel: 'Operação cancelada.', error: 'Algo deu errado.' },
+      }),
     );
   });
 });

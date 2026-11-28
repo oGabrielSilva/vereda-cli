@@ -2,7 +2,7 @@
   "name": "vereda-cli",
   "packageManager": "yarn@4.6.0",
   "type": "module",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "license": "MIT",
   "description": "Declarative interactive CLI builder over @clack/core. Define a menu config, get a navigable arrow-key UI with safe action execution and argv routing.",
   "author": "Gabriel Silva",
@@ -16,8 +16,9 @@
   },
   "main": "./dist/define-cli.js",
   "types": "./dist/define-cli.d.ts",
+  "sideEffects": false,
   "engines": {
-    "node": ">=20"
+    "node": ">=20.12"
   },
   "files": [
     "dist",
@@ -39,13 +40,14 @@
   ],
   "exports": {
     ".": {
-      "import": "./dist/define-cli.js",
-      "types": "./dist/define-cli.d.ts"
+      "types": "./dist/define-cli.d.ts",
+      "import": "./dist/define-cli.js"
     },
     "./run": {
-      "import": "./dist/run.js",
-      "types": "./dist/run.d.ts"
-    }
+      "types": "./dist/run.d.ts",
+      "import": "./dist/run.js"
+    },
+    "./package.json": "./package.json"
   },
   "scripts": {
     "build": "tsup",
@@ -62,23 +64,21 @@
     "example:devbox": "tsx examples/devbox.ts"
   },
   "dependencies": {
-    "@clack/core": "^1.3.1",
-    "@clack/prompts": "^1.4.0",
+    "@clack/core": "^1.6.0",
+    "@clack/prompts": "^1.9.0",
     "mri": "^1.2.0",
     "picocolors": "^1.1.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^25.9.1",
-    "eslint": "^10.4.0",
+    "@types/node": "^25.9.12",
+    "eslint": "^10.16.0",
+    "node-pty": "^1.1.0",
     "strip-ansi": "^7.2.0",
     "tsup": "^8.5.1",
-    "tsx": "^4.22.3",
+    "tsx": "^4.23.15",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.59.4",
-    "vitest": "^4.1.6"
-  },
-  "optionalDependencies": {
-    "node-pty": "^1.1.0"
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^4.1.12"
   }
 }

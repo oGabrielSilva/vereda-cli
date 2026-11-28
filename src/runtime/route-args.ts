@@ -11,8 +11,11 @@ export type RouteResult =
       readonly args: Readonly<Record<string, unknown>>;
       readonly positionals: readonly string[];
       readonly rest: Readonly<Record<string, unknown>>;
+      /** Required args absent from argv (only with `allowMissingRequired`). */
+      readonly missing: readonly string[];
     }
   | { readonly kind: 'empty-argv' }
+  | { readonly kind: 'missing-command' }
   | { readonly kind: 'unknown-command'; readonly command: string }
   | {
       readonly kind: 'arg-error';
@@ -27,17 +30,18 @@ export type RouteResult =
  * either the matched leaf+args (plus raw positionals and undeclared flags) or a
  * structured failure.
  *
- * Global flags (`--help`, `--version`) are intentionally not handled here —
- * the orchestrator inspects raw argv before delegating to this routine.
+ * Global flags (`--help`, `--version`) are handled by `run` before this is
+ * called; here they are simply ignored (never an unknown-flag error).
  */
-export function routeArgs(config: CLIConfig, argv: readonly string[]): RouteResult {
+export function routeArgs(
+  config: CLIConfig,
+  argv: readonly string[],
+  options: { readonly allowMissingRequired?: boolean } = {},
+): RouteResult {
   if (argv.length === 0) return { kind: 'empty-argv' };
 
-  const probe = mri([...argv]);
-  const command = probe._[0];
-  if (typeof command !== 'string' || command.length === 0) {
-    return { kind: 'empty-argv' };
-  }
+  const command = firstPositional(argv);
+  if (command === undefined) return { kind: 'missing-command' };
 
   const found = findLeaf(config.menu, command, []);
   if (!found) return { kind: 'unknown-command', command };
@@ -49,6 +53,7 @@ export function routeArgs(config: CLIConfig, argv: readonly string[]): RouteResu
   const coerced = coerceArgsAgainstSchema(schema, argv, {
     strict: config.strict ?? true,
     dropPositionals: 1,
+    ...(options.allowMissingRequired === true ? { allowMissingRequired: true } : {}),
   });
 
   if (coerced.kind === 'arg-error') {
@@ -63,10 +68,18 @@ export function routeArgs(config: CLIConfig, argv: readonly string[]): RouteResu
     args: coerced.args,
     positionals: coerced.positionals,
     rest: coerced.rest,
+    missing: coerced.missing,
   };
 }
 
-function findLeaf(
+/** First positional token of argv (the command), if any. */
+export function firstPositional(argv: readonly string[]): string | undefined {
+  const probe = mri([...argv]);
+  const first = probe._[0];
+  return typeof first === 'string' && first.length > 0 ? first : undefined;
+}
+
+export function findLeaf(
   menu: readonly MenuNode[],
   command: string,
   parentPath: readonly string[],

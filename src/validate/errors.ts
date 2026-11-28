@@ -7,7 +7,9 @@ export type ConfigErrorCode =
   | 'deep_nesting'
   | 'invalid_color'
   | 'invalid_symbol'
-  | 'required_never_prompted';
+  | 'required_never_prompted'
+  | 'reserved_arg'
+  | 'invalid_alias';
 
 /**
  * Structured error for config validation failures.

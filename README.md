@@ -6,9 +6,10 @@ Built on top of [`@clack/core`](https://github.com/bombshell-dev/clack). Adds:
 
 - declarative menu tree via `defineCLI({ menu })` with per-leaf type inference for `ctx.args`
 - argv routing via [`mri`](https://github.com/lukeed/mri) so the same config works in CI and one-shot scripts
-- safe action execution: `isCancel` propagation, terminal restore on throw, config validation at load
+- safe action execution: `isCancel` propagation, terminal restore on throw, spinners left running are cleaned up, Ctrl+C during an action exits `130` (with `ctx.signal` aborted), config validation at load
+- built-in `--help` (global and per command) and `--version`
 - pluggable theme (colors, symbols, messages) via a small custom renderer over `@clack/core`
-- ESM-only, Node 20+, three runtime dependencies
+- ESM-only, Node 20.12+, four small runtime dependencies (no native addons)
 
 ## Install
 
@@ -26,6 +27,7 @@ import { defineCLI, defineMenuItem } from 'vereda-cli';
 
 export default defineCLI({
   name: 'mycli',
+  version: '1.0.0', // printed by `mycli --version`
   menu: [
     defineMenuItem({
       label: 'Build',
@@ -57,8 +59,9 @@ export default defineCLI({
 });
 ```
 
+`bin.ts` (the shebang must be the very first line):
+
 ```ts
-// bin.ts
 #!/usr/bin/env node
 import config from './cli-config.js';
 import { run } from 'vereda-cli';
@@ -69,9 +72,12 @@ process.exit(await run(config, process.argv.slice(2)));
 Run it:
 
 ```sh
-$ mycli              # interactive menu
-$ mycli build        # routes directly, no menu
+$ mycli                # interactive menu (in a terminal) or command list (CI / pipes)
+$ mycli build          # runs "build" directly, no menu — in a terminal too
 $ mycli build --watch
+$ mycli --help         # command list
+$ mycli build --help   # options of "build"
+$ mycli --version      # 1.0.0
 ```
 
 ## API
@@ -98,7 +104,7 @@ defineMenuItem({
 });
 ```
 
-Plain (unwrapped) leaves work too, but their `ctx.args` falls back to the wide schema type.
+Plain (unwrapped) leaves work too, but their `ctx.args` falls back to the wide `Record<string, string | number | boolean | undefined>`.
 
 ### `run(config, argv): Promise<number>`
 
@@ -106,16 +112,18 @@ Validates the config, applies the theme, picks a mode, executes, and returns an 
 
 | Code | Meaning                                  |
 | ---- | ---------------------------------------- |
-| `0`  | Action ran (or help printed)             |
-| `1`  | Action threw, unknown command, arg error |
+| `0`  | Action ran, or help / version printed    |
+| `1`  | Action threw, unknown command, arg error, flags without a command |
 | `2`  | Config invalid or TTY required           |
-| `130`| User cancelled (Ctrl+C)                  |
+| `130`| User cancelled: Ctrl+C / Esc in the menu or in an arg prompt of a directly-run command, or Ctrl+C while an action runs |
+
+Inside an action, a cancelled `ctx.text` / `ctx.select` / `ctx.multiselect` returns a cancel value (see below) — the action decides what to do. A cancelled arg prompt in the menu just returns to the menu.
 
 ### `interactive: 'loop' | 'one-shot'`
 
 Controls what happens after an action finishes in the menu. Default `'loop'`.
 
-- **`'loop'`** (default) — the menu redraws and waits for the next pick; the only ways to exit are `Sair` at root or `Ctrl+C`. Use this for dashboards / repl-style helpers.
+- **`'loop'`** (default) — the menu redraws and waits for the next pick; the only ways to exit are `Sair` at root or `Ctrl+C`. The cursor returns to the item you last picked, and menus taller than the terminal scroll. Use this for dashboards / repl-style helpers.
 - **`'one-shot'`** — the CLI terminates after the first action (success or failure). Use this for wizards that do one thing and exit.
 
 ```ts
@@ -151,7 +159,8 @@ type ActionContext<TArgs> = {
   command: string;
   _: readonly string[];                 // raw positionals (command token dropped)
   rest: Readonly<Record<string, unknown>>; // undeclared flags (only when strict: false)
-  confirm(opts: { message: string; initialValue?: boolean }): Promise<boolean>;
+  signal: AbortSignal;                  // aborted on Ctrl+C while the action runs
+  confirm(opts: { message: string; initialValue?: boolean }): Promise<boolean>; // cancel → false
   text(opts: {
     message: string;
     placeholder?: string;
@@ -173,8 +182,9 @@ type ActionContext<TArgs> = {
     maxItems?: number;
   }): Promise<T[] | symbol>;
   isCancel(value: unknown): value is symbol;
-  spinner(message?: string): {
-    update(msg: string): void;
+  spinner(message?: string): {        // starts right away when given a message
+    start(msg?: string): void;
+    update(msg: string): void;          // starts it if not running yet
     success(msg?: string): void;
     error(msg?: string): void;
     stop(): void;
@@ -206,18 +216,23 @@ args: {
   path:   { type: 'string' },                          // optional
   file:   { type: 'string', required: true },          // required
   env:    { type: 'enum', options: ['prod', 'dev'] },
-  watch:  { type: 'boolean' },                         // toggled by --watch
-  region: { type: 'string', default: 'us-east-1' },    // silent default
+  watch:  { type: 'boolean', alias: 'w' },             // --watch or -w
+  port:   { type: 'number', default: 3000 },           // --port 8080 → 8080 (a number)
+  region: { type: 'string', default: 'us-east-1', description: 'AWS region' },
   token:  { type: 'string', required: true, prompt: false }, // never prompted
 }
 ```
 
-- **From argv** (`mycli file=... --watch`): values are coerced against the schema. A missing `required` arg is an error; a missing optional `string` with a `default` falls back to it.
+- **Types**: `string`, `number` (must parse as a finite number, e.g. `8080`, `-1`, `2.5`), `enum` (one of `options`) and `boolean`. An arg with a `default` is always present, so `ctx.args.region` is typed `string`, not `string | undefined`.
+- **`alias`**: one-character short flag (`-w`). `h` / `v` and the names `help` / `version` are reserved.
+- **`description`**: shown in `<command> --help` and used as the prompt message.
+- **From argv** (`mycli deploy --file a.txt --watch`, or `--file=a.txt`): values are coerced against the schema. A missing optional arg with a `default` falls back to it. A missing `required` arg is an error in CI / pipes; **in a terminal it is prompted** (unless `prompt: false`).
 - **In the interactive menu**: an arg is prompted **only when it is `required` and not already supplied via argv**. Optional args and booleans are not prompted by default.
   - `prompt: true` — always prompt (unless already provided via argv).
-  - `prompt: false` — never prompt; fall back to `default` (string) or leave undefined.
-  - A `string` `default` is applied **silently** (no prompt) when the arg is optional, absent and not prompted.
-- When argv targets a leaf (same `command`), the menu pre-fills that leaf's declared args from argv and skips prompting them. This is the fix for "accepted via argv but never prompted": declare the arg optional and pass `--arg` — it's used, never asked.
+  - `prompt: false` — never prompt; fall back to `default` or leave undefined.
+  - A `default` is applied **silently** (no prompt) when the arg is optional, absent and not prompted.
+  - An empty answer to a required arg is rejected inside the prompt ("Obrigatório.").
+- With `mode: 'interactive-only'` the menu always opens; when argv targets a leaf (same `command`), the menu pre-fills that leaf's declared args from argv and skips prompting them.
 
 ### `strict` and raw argv
 
@@ -235,13 +250,33 @@ defineCLI({ mode: 'interactive-only', /* … */ }); // refuse non-TTY
 defineCLI({ mode: 'argv-only', /* … */ });        // never open the menu
 ```
 
-| Mode               | TTY + no argv | TTY + argv  | non-TTY + no argv | non-TTY + argv |
-| ------------------ | ------------- | ----------- | ----------------- | -------------- |
-| `auto`             | menu          | menu        | plain help        | route argv     |
-| `interactive-only` | menu          | menu        | exit 2 (TTY req.) | exit 2         |
-| `argv-only`        | plain help    | route argv  | plain help        | route argv     |
+| Mode               | TTY + no command | TTY + command | non-TTY + no command | non-TTY + command |
+| ------------------ | ---------------- | ------------- | -------------------- | ----------------- |
+| `auto`             | menu             | run command¹  | plain help           | run command       |
+| `interactive-only` | menu             | menu (pre-filled) | exit 2 (TTY req.) | exit 2           |
+| `argv-only`        | plain help       | run command¹  | plain help           | run command       |
+
+¹ Missing required args are prompted in a terminal.
+
+"Command" is the first positional (`mycli build --watch`). Flags without a command (`mycli --verbose`) print the help to stderr and exit `1` outside the menu. `--help` / `--version` work in every mode and never open the menu.
 
 Non-TTY detection respects `CI=1` and `FORCE_NO_TTY=1`.
+
+## Help and version
+
+```sh
+$ mycli --help          # or -h: command list + global options
+$ mycli deploy --help   # usage, label/hint and every arg (type, alias, required, default, description)
+$ mycli --version       # or -v: prints defineCLI({ version })
+```
+
+Without `version` in the config, `--version` is an error (exit `1`).
+
+## Ctrl+C and spinners
+
+- Ctrl+C while an action runs aborts `ctx.signal`, erases any running spinner, prints `theme.messages.cancel` and `run()` resolves `130`. Pass `ctx.signal` to `fetch`, `child_process`, etc. so the work stops too.
+- While a spinner is animating, `@clack/core` holds stdin in raw mode and ends the process itself on Ctrl+C. vereda still aborts `ctx.signal` and makes that exit report `130` (with the cancel message), but there is no time for async cleanup in that case.
+- A spinner the action left running is stopped when the action returns, and erased when it throws — it never keeps drawing over the menu or keeps the process alive.
 
 ## Theme
 
@@ -273,7 +308,7 @@ defineCLI({
 
 `colors.*` accepts either a named ANSI color (`black | red | green | yellow | blue | magenta | cyan | white | gray`) or a `(text: string) => string` function. `NO_COLOR=1` short-circuits all colors to identity. `VEREDA_NO_UNICODE=1` or `TERM=dumb` falls back symbols to ASCII.
 
-`messages` and `keyAliases` flow to `@clack/prompts.updateSettings`, so secondary prompts (text / confirm / select-of-enum used for arg collection) pick up the same overrides.
+`messages` (with the pt-BR defaults above when you don't set them) and `keyAliases` flow to `@clack/prompts.updateSettings`, so secondary prompts and spinners (text / confirm / select-of-enum used for arg collection, `ctx.*` prompts) pick up the same text instead of `@clack/prompts`' English defaults.
 
 ## Comparison
 
@@ -293,10 +328,11 @@ vereda-cli is the only one that bundles config → menu → argv → safe execut
 ## Limitations
 
 - Theme covers the menu select prompt. The custom colors/symbols apply to the navigable menu; the `ctx` prompts (`text` / `select` / `multiselect` / `confirm`) and arg-collection prompts use `@clack/prompts` rendering — only `messages` and `keyAliases` cross over via `updateSettings`.
-- No auto-generated `--help` per leaf; the lib prints a flat command list in non-TTY contexts.
 - Positional args can be read raw via `ctx._`, but cannot yet be *declared* (`positional: true`) — planned.
-- Single-command-string identifiers (`deploy`, `config:edit`). No nested namespacing like `aws s3 cp`.
-- The optional `node-pty` dependency drives the E2E smoke tests; it is reliable in CI only on Linux, so those tests run there and are skipped on Windows and macOS. Unit and integration tests cover behavior on all platforms.
+- Single-command-string identifiers (`deploy`, `config:edit`), unique across the whole menu. No nested namespacing like `aws s3 cp`.
+- Put the command first: `mycli build --watch`. With flags before the command, an undeclared flag may swallow the command as its value.
+- After Ctrl+C, `run()` resolves `130` right away; an action that ignores `ctx.signal` keeps running until the process exits (the Quickstart's `process.exit(await run(...))` ends it).
+- The `node-pty` dev dependency drives the E2E smoke tests; it is reliable in CI only on Linux, so those tests run there and are skipped on Windows and macOS. Unit and integration tests cover behavior on all platforms. It is not installed for consumers of the package.
 
 ## License
 

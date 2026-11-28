@@ -23,6 +23,19 @@ vi.mock('@clack/prompts', () => ({
   multiselect: clackMocks.multiselect,
 }));
 
+describe('createCtx — signal', () => {
+  it('exposes the given AbortSignal', () => {
+    const controller = new AbortController();
+    const ctx = createCtx({ command: 'x', args: {}, signal: controller.signal });
+    controller.abort();
+    expect(ctx.signal.aborted).toBe(true);
+  });
+
+  it('provides a never-aborted signal by default', () => {
+    expect(createCtx({ command: 'x', args: {} }).signal.aborted).toBe(false);
+  });
+});
+
 describe('createCtx — args and command passthrough', () => {
   it('exposes command and args as given', () => {
     const ctx = createCtx({
@@ -215,6 +228,21 @@ describe('createCtx.spinner', () => {
     expect(clackSpinnerApi.error).toHaveBeenCalledWith('Failed!');
   });
 
+  it('update starts a spinner created without a message', () => {
+    const ctx = createCtx({ command: 'x', args: {} });
+    const s = ctx.spinner();
+    s.update('Agora sim');
+    expect(clackSpinnerApi.start).toHaveBeenCalledWith('Agora sim');
+    expect(clackSpinnerApi.message).not.toHaveBeenCalled();
+  });
+
+  it('start() starts a spinner created without a message', () => {
+    const ctx = createCtx({ command: 'x', args: {} });
+    const s = ctx.spinner();
+    s.start('Vai');
+    expect(clackSpinnerApi.start).toHaveBeenCalledWith('Vai');
+  });
+
   it('stop calls clack stop with no args', () => {
     const ctx = createCtx({ command: 'x', args: {} });
     const s = ctx.spinner('Initial');
@@ -269,6 +297,18 @@ describe('createCtx.log', () => {
     ctx.log.info('hi');
     const written = String(stdoutWrite.mock.calls[0]?.[0]);
     expect(written).toContain('<<i>>');
+  });
+
+  it('NO_COLOR disables a custom Colorizer fn too', () => {
+    process.env.NO_COLOR = '1';
+    const ctx = createCtx({
+      command: 'x',
+      args: {},
+      theme: { colors: { primary: (s) => `<<${s}>>` } },
+    });
+    ctx.log.info('hi');
+    const written = String(stdoutWrite.mock.calls[0]?.[0]);
+    expect(written).toBe(`i hi${'\n'}`);
   });
 
   it('applies theme.colors.error to error via named color', () => {

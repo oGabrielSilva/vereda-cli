@@ -1,11 +1,13 @@
 import { defineCLI, defineMenuItem, run } from '../src/define-cli.js';
 
-// Demonstrates the v0.2 catch-22 fix: an optional arg declared in the schema is
-// accepted from argv (and pre-fills the leaf in the interactive menu without
-// prompting). Run interactively with `zip --path X` in argv: pick "Zip" and the
-// action runs immediately, logging the provided path — no prompt.
+// Demonstrates argv pre-filling the interactive menu. In `mode: 'auto'` (the
+// default) a command on the line runs directly; with `mode: 'interactive-only'`
+// the menu always opens, and args given on the line pre-fill the matching leaf.
+// Run in a terminal with `zip --path X`: pick "Zip" and the action runs
+// immediately, logging the provided path — no prompt.
 const config = defineCLI({
   name: 'argv-prefill',
+  mode: 'interactive-only',
   strict: false,
   menu: [
     defineMenuItem({

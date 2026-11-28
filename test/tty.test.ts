@@ -54,8 +54,8 @@ function makeConfig(mode?: CliMode): CLIConfig {
   };
 }
 
-function ttyCtx(interactive: boolean, hasArgv: boolean): TtyContext {
-  return { interactive, hasArgv };
+function ttyCtx(interactive: boolean, hasArgv: boolean, hasCommand = hasArgv): TtyContext {
+  return { interactive, hasArgv, hasCommand };
 }
 
 describe('detectMode — mode auto', () => {
@@ -69,6 +69,22 @@ describe('detectMode — mode auto', () => {
 
   it('non-interactive without argv → print-help', () => {
     expect(detectMode(makeConfig('auto'), [], ttyCtx(false, false)).kind).toBe('print-help');
+  });
+
+  it('interactive with a command → route-argv (does not open the menu)', () => {
+    expect(detectMode(makeConfig('auto'), ['x'], ttyCtx(true, true)).kind).toBe('route-argv');
+  });
+
+  it('interactive with only flags (no command) → render-menu', () => {
+    expect(detectMode(makeConfig('auto'), ['--foo'], ttyCtx(true, true, false)).kind).toBe(
+      'render-menu',
+    );
+  });
+
+  it('non-interactive with only flags → route-argv (reported as missing command)', () => {
+    expect(detectMode(makeConfig('auto'), ['--foo'], ttyCtx(false, true, false)).kind).toBe(
+      'route-argv',
+    );
   });
 });
 
@@ -159,5 +175,32 @@ describe('printPlainHelp', () => {
     const out = capture();
     printPlainHelp('mycli', [], out);
     expect(out.output()).toContain('nenhum comando registrado');
+  });
+});
+
+describe('printLeafHelp', () => {
+  it('lists args with type, alias, required and default', async () => {
+    const { printLeafHelp } = await import('../src/runtime/tty.js');
+    const chunks: string[] = [];
+    printLeafHelp(
+      'mycli',
+      {
+        label: 'Serve',
+        command: 'serve',
+        args: {
+          port: { type: 'number', required: true, alias: 'p' },
+          host: { type: 'string', default: 'localhost' },
+        },
+        action: () => undefined,
+      },
+      { write: (c) => chunks.push(c) },
+    );
+    const text = chunks.join('');
+    expect(text).toContain('Uso: mycli serve [opções]');
+    expect(text).toContain('-p, --port <número>');
+    expect(text).toContain('(obrigatório)');
+    expect(text).toContain('--host <texto>');
+    expect(text).toContain('(padrão: localhost)');
+    expect(text).toContain('-h, --help');
   });
 });

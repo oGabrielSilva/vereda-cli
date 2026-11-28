@@ -2,48 +2,86 @@
  * Declarative argument definition for a menu leaf.
  *
  * Boolean args are always optional (`required?: false`); presence in argv toggles them on.
- * String and enum args may be marked `required: true`.
+ * String, number and enum args may be marked `required: true`. A `default` on a
+ * string or number arg makes the value always present (typed as non-optional).
+ *
+ * `alias` is a single-character short flag (`alias: 'w'` → `-w`). `h` and `v`
+ * are reserved for `-h` / `-v`.
  *
  * `prompt` controls whether the interactive menu asks for this arg:
  * - omitted (default): prompt only when `required: true` and the value did not come from argv.
  * - `true`: always prompt (when not already provided via argv).
- * - `false`: never prompt; fall back to `default` (string) or leave undefined.
+ * - `false`: never prompt; fall back to `default` or leave undefined.
  * Booleans default to never prompting (set `prompt: true` to opt in).
  */
 export type ArgDef =
-  | { readonly type: 'boolean'; readonly required?: false; readonly prompt?: boolean }
+  | {
+      readonly type: 'boolean';
+      readonly required?: false;
+      readonly prompt?: boolean;
+      readonly alias?: string;
+      readonly description?: string;
+    }
   | {
       readonly type: 'string';
       readonly required?: boolean;
       readonly default?: string;
       readonly prompt?: boolean;
+      readonly alias?: string;
+      readonly description?: string;
+    }
+  | {
+      readonly type: 'number';
+      readonly required?: boolean;
+      readonly default?: number;
+      readonly prompt?: boolean;
+      readonly alias?: string;
+      readonly description?: string;
     }
   | {
       readonly type: 'enum';
       readonly options: readonly string[];
       readonly required?: boolean;
       readonly prompt?: boolean;
+      readonly alias?: string;
+      readonly description?: string;
     };
 
 export type ArgsSchema = Readonly<Record<string, ArgDef>>;
 
+/** Value type of any arg, used when the schema shape is not known statically. */
+export type ArgValue = string | number | boolean;
+
 type InferArg<A extends ArgDef> =
   [A] extends [{ type: 'boolean' }] ? boolean :
   [A] extends [{ type: 'enum'; options: readonly (infer O)[] }] ? O :
+  [A] extends [{ type: 'number' }] ? number :
   [A] extends [{ type: 'string' }] ? string :
   never;
 
 type RequiredKeys<T extends ArgsSchema> = {
-  [K in keyof T]: T[K] extends { required: true } ? K : never;
+  [K in keyof T]: T[K] extends { required: true } | { default: string | number } ? K : never;
 }[keyof T];
 
 type OptionalKeys<T extends ArgsSchema> = Exclude<keyof T, RequiredKeys<T>>;
 
-export type InferArgs<T extends ArgsSchema> =
+type InferKnownArgs<T extends ArgsSchema> =
   & { readonly [K in RequiredKeys<T>]: InferArg<T[K]> }
   & { readonly [K in OptionalKeys<T>]?: InferArg<T[K]> };
 
+/**
+ * `ctx.args` type for a schema. A literal schema (leaf wrapped in
+ * `defineMenuItem`) gets exact per-arg types; the wide `ArgsSchema` (plain leaf)
+ * falls back to `Record<string, ArgValue | undefined>`.
+ */
+export type InferArgs<T extends ArgsSchema> = string extends keyof T
+  ? Readonly<Record<string, ArgValue | undefined>>
+  : InferKnownArgs<T>;
+
 export interface ActionSpinner {
+  /** Start the animation (no-op if already running). `ctx.spinner(msg)` starts it for you. */
+  start(message?: string): void;
+  /** Change the message; starts the spinner if it is not running yet. */
   update(message: string): void;
   success(message?: string): void;
   error(message?: string): void;
@@ -107,6 +145,16 @@ export interface ActionContext<TArgs extends ArgsSchema = Record<string, never>>
    * rejected before the action runs.
    */
   readonly rest: Readonly<Record<string, unknown>>;
+  /**
+   * Aborted when the user presses Ctrl+C while the action runs. Pass it to
+   * `fetch`, child processes, etc. so long work stops cooperatively; the CLI
+   * returns exit code 130 either way.
+   */
+  readonly signal: AbortSignal;
+  /**
+   * Yes/no prompt. Cancelling (Ctrl+C / Esc) resolves `false`, the same as "no";
+   * use `ctx.select` if you need to tell the two apart.
+   */
   confirm(opts: { message: string; initialValue?: boolean }): Promise<boolean>;
   /** Free-text prompt. Returns the string, or a cancel sentinel — check `ctx.isCancel`. */
   text(opts: TextPromptOptions): Promise<string | CancelValue>;
@@ -200,6 +248,8 @@ export type MenuNode = MenuLeaf<ArgsSchema> | MenuBranch;
 
 export interface CLIConfig {
   readonly name: string;
+  /** Printed by `--version` / `-v`. Without it those flags are an error. */
+  readonly version?: string;
   readonly menu: readonly MenuNode[];
   readonly mode?: CliMode;
   /**

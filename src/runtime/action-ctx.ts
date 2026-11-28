@@ -7,12 +7,12 @@ import {
   text as clackText,
 } from '@clack/prompts';
 import pc from 'picocolors';
+import { resolveColorizer } from '../renderer/ansi.js';
 import type {
   ActionContext,
   ActionLog,
   ActionSpinner,
   ArgsSchema,
-  Colorizer,
   InferArgs,
   MultiselectPromptOptions,
   SelectPromptOptions,
@@ -26,7 +26,52 @@ export interface CreateCtxOpts {
   readonly positionals?: readonly string[];
   readonly rest?: Readonly<Record<string, unknown>>;
   readonly theme?: ThemeConfig;
+  /**
+   * Tracks spinners opened by the action so the runner can stop them when the
+   * action settles, throws or is cancelled. Optional for standalone use.
+   */
+  readonly spinners?: SpinnerRegistry;
+  /** Aborted when the user presses Ctrl+C while the action runs. */
+  readonly signal?: AbortSignal;
 }
+
+/**
+ * Set of spinners currently animating. `finish('stop')` stops them quietly
+ * (action returned without stopping its spinner); `finish('clear')` erases them
+ * (action threw or was cancelled, so no success/error line is printed for them).
+ */
+export interface SpinnerRegistry {
+  finish(mode: 'stop' | 'clear'): void;
+  readonly size: number;
+}
+
+interface TrackedSpinner {
+  stop(): void;
+  clear(): void;
+}
+
+export function createSpinnerRegistry(): SpinnerRegistry & {
+  add(s: TrackedSpinner): void;
+  delete(s: TrackedSpinner): void;
+} {
+  const active = new Set<TrackedSpinner>();
+  return {
+    add: (s) => active.add(s),
+    delete: (s) => active.delete(s),
+    get size() {
+      return active.size;
+    },
+    finish(mode) {
+      for (const s of [...active]) {
+        active.delete(s);
+        if (mode === 'stop') s.stop();
+        else s.clear();
+      }
+    },
+  };
+}
+
+type InternalRegistry = ReturnType<typeof createSpinnerRegistry>;
 
 /**
  * Build the `ctx` object passed to an action callback.
@@ -42,6 +87,7 @@ export function createCtx<TArgs extends ArgsSchema>(opts: CreateCtxOpts): Action
     command: opts.command,
     _: opts.positionals ?? [],
     rest: opts.rest ?? {},
+    signal: opts.signal ?? new AbortController().signal,
 
     confirm: async ({ message, initialValue }) => {
       const result = await confirm(
@@ -60,7 +106,8 @@ export function createCtx<TArgs extends ArgsSchema>(opts: CreateCtxOpts): Action
 
     isCancel: (value): value is symbol => isCancel(value),
 
-    spinner: (initialMessage) => buildSpinner(initialMessage),
+    spinner: (initialMessage) =>
+      buildSpinner(initialMessage, opts.spinners as InternalRegistry | undefined),
 
     log: buildLog(colors),
   };
@@ -115,14 +162,50 @@ function toMultiselectOpts<T>(opts: MultiselectPromptOptions<T>): MultiselectOpt
   return out;
 }
 
-function buildSpinner(initialMessage?: string): ActionSpinner {
+function buildSpinner(initialMessage: string | undefined, registry?: InternalRegistry): ActionSpinner {
   const s = clackSpinner();
-  if (initialMessage !== undefined) s.start(initialMessage);
+  let running = false;
+  const tracked: TrackedSpinner = {
+    stop: () => {
+      running = false;
+      s.stop();
+    },
+    clear: () => {
+      running = false;
+      if (typeof s.clear === 'function') s.clear();
+      else s.stop();
+    },
+  };
+  const start = (msg?: string): void => {
+    if (running) return;
+    running = true;
+    registry?.add(tracked);
+    s.start(msg);
+  };
+  const settle = (): void => {
+    running = false;
+    registry?.delete(tracked);
+  };
+
+  if (initialMessage !== undefined) start(initialMessage);
   return {
-    update: (msg) => s.message(msg),
-    success: (msg) => s.stop(msg),
-    error: (msg) => s.error(msg),
-    stop: () => s.stop(),
+    start: (msg) => start(msg),
+    update: (msg) => {
+      if (!running) start(msg);
+      else s.message(msg);
+    },
+    success: (msg) => {
+      settle();
+      s.stop(msg);
+    },
+    error: (msg) => {
+      settle();
+      s.error(msg);
+    },
+    stop: () => {
+      settle();
+      s.stop();
+    },
   };
 }
 
@@ -146,6 +229,8 @@ function buildLog(colors: LogColors): ActionLog {
   };
 }
 
+// Same resolver as the menu renderer, so NO_COLOR also disables custom
+// function colorizers in ctx.log.
 function resolveLogColors(theme?: ThemeConfig): LogColors {
   const c = theme?.colors;
   return {
@@ -155,30 +240,3 @@ function resolveLogColors(theme?: ThemeConfig): LogColors {
   };
 }
 
-function resolveColorizer(
-  c: Colorizer | undefined,
-  fallback: (text: string) => string,
-): (text: string) => string {
-  if (c === undefined) return fallback;
-  if (typeof c === 'function') return c;
-  switch (c) {
-    case 'black':
-      return pc.black;
-    case 'red':
-      return pc.red;
-    case 'green':
-      return pc.green;
-    case 'yellow':
-      return pc.yellow;
-    case 'blue':
-      return pc.blue;
-    case 'magenta':
-      return pc.magenta;
-    case 'cyan':
-      return pc.cyan;
-    case 'white':
-      return pc.white;
-    case 'gray':
-      return pc.gray;
-  }
-}

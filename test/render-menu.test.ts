@@ -18,6 +18,7 @@ vi.mock('../src/renderer/menu-select.js', () => ({
 }));
 
 vi.mock('@clack/prompts', () => ({
+  updateSettings: vi.fn(),
   confirm: mocks.confirm,
   text: mocks.text,
   select: mocks.select,
@@ -289,7 +290,7 @@ describe('navigateMenu — args collection (one-shot)', () => {
     expect(ctx.args).toEqual({ env: 'prod' });
   });
 
-  it('treats empty required string as arg cancellation (loops back to menu)', async () => {
+  it('validates an empty required string inside the prompt (no silent return to menu)', async () => {
     const action = vi.fn();
     const leaf: MenuNode = {
       label: 'X',
@@ -299,17 +300,34 @@ describe('navigateMenu — args collection (one-shot)', () => {
     };
 
     queuePicks(leaf);
-    mocks.text.mockResolvedValueOnce('');
+    mocks.text.mockResolvedValueOnce('a.txt');
 
-    const result = await navigateMenu({
-      menu: [leaf],
-      theme: baseTheme,
-      interactive: 'loop',
-    });
+    await navigateMenu({ menu: [leaf], theme: baseTheme, interactive: 'one-shot' });
 
-    // Loop: after arg cancellation, default mock picks Sair → exited.
-    expect(result).toEqual({ kind: 'exited' });
-    expect(action).not.toHaveBeenCalled();
+    const opts = mocks.text.mock.calls[0]?.[0] as { validate?: (v: string | undefined) => unknown };
+    expect(opts.validate?.('')).toBe('Obrigatório.');
+    expect(opts.validate?.('a.txt')).toBeUndefined();
+    expect(action).toHaveBeenCalledOnce();
+  });
+
+  it('prompts a number arg via text and passes a number to the action', async () => {
+    const action = vi.fn();
+    const leaf: MenuNode = {
+      label: 'Serve',
+      command: 'serve',
+      args: { port: { type: 'number', required: true } },
+      action,
+    };
+
+    queuePicks(leaf);
+    mocks.text.mockResolvedValueOnce('8080');
+
+    await navigateMenu({ menu: [leaf], theme: baseTheme, interactive: 'one-shot' });
+
+    const opts = mocks.text.mock.calls[0]?.[0] as { validate?: (v: string | undefined) => unknown };
+    expect(opts.validate?.('abc')).toBe('Digite um número.');
+    const ctx = action.mock.calls[0]?.[0] as { args: Record<string, unknown> };
+    expect(ctx.args).toEqual({ port: 8080 });
   });
 });
 
@@ -577,5 +595,28 @@ describe('navigateMenu — terminal restore around action (loop)', () => {
     } else {
       delete (process.stdin as { setRawMode?: unknown }).setRawMode;
     }
+  });
+});
+
+describe('navigateMenu — long menus and cursor memory', () => {
+  it('passes a maxItems window derived from the terminal height', async () => {
+    const origRows = process.stdout.rows;
+    Object.defineProperty(process.stdout, 'rows', { value: 12, configurable: true });
+    queuePicks();
+    await navigateMenu({ menu: [{ label: 'A', command: 'a', action: vi.fn() }], theme: baseTheme });
+    const opts = mocks.runMenuSelect.mock.calls[0]?.[0] as { maxItems?: number };
+    expect(opts.maxItems).toBe(8);
+    Object.defineProperty(process.stdout, 'rows', { value: origRows, configurable: true });
+  });
+
+  it('returns to the menu with the cursor on the last picked item', async () => {
+    const a: MenuNode = { label: 'A', command: 'a', action: vi.fn() };
+    const b: MenuNode = { label: 'B', command: 'b', action: vi.fn() };
+    queuePicks(b);
+    await navigateMenu({ menu: [a, b], theme: baseTheme });
+    const first = mocks.runMenuSelect.mock.calls[0]?.[0] as { initialValue?: unknown };
+    const second = mocks.runMenuSelect.mock.calls[1]?.[0] as { initialValue?: unknown };
+    expect(first.initialValue).toBeUndefined();
+    expect(second.initialValue).toBe(b);
   });
 });

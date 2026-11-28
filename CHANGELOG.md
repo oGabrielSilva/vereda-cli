@@ -7,6 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-28
+
+### Fixed
+
+- **Spinners no longer outlive their action.** A spinner left running when an
+  action threw kept animating over the redrawn menu and, in argv mode, kept the
+  process alive forever. Spinners the action left running are now stopped (on
+  success) or erased (on throw / cancel).
+- **Ctrl+C while an action runs now exits `130`.** Without a spinner the
+  process was killed by the signal (no cancel message, no cleanup). With a
+  spinner active, `@clack/core` read Ctrl+C as a key and called
+  `process.exit(0)` after printing an English "Canceled", so a cancelled run
+  reported success. Now the action's `ctx.signal` is aborted, the pt-BR cancel
+  message is printed and the exit code is `130` in both cases.
+- `@clack/prompts` messages default to the library's pt-BR texts
+  ("Operação cancelada." / "Algo deu errado.") even without a `theme`, instead of
+  the English "Canceled".
+- Plain (unwrapped) leaves typed every `ctx.args.x` as `undefined`; they now get
+  `Record<string, string | number | boolean | undefined>`.
+- Args with a `default` are typed as always present (`string`, not
+  `string | undefined`), matching runtime.
+- Long menus scroll to fit the terminal (`maxItems` was never passed to the
+  renderer's scroll window).
+- An empty answer to a required arg is rejected inside the prompt instead of
+  silently returning to the menu.
+- `NO_COLOR` also disables custom function colorizers in `ctx.log`.
+- `ctx.spinner()` without a message can now be started (`start()`, or
+  `update()` starts it).
+- Repeating a flag (`--env a --env b`) reports "informado mais de uma vez".
+
+### Changed
+
+- **`mode: 'auto'` runs a command given on the line directly, in a terminal
+  too.** `mycli build` used to open the menu in a TTY (contradicting the
+  Quickstart). Missing required args are prompted in a terminal; in CI / pipes
+  they are still an error. The menu opens only when no command was given.
+  `interactive-only` keeps the old behavior (menu, pre-filled from argv).
+- Unknown commands in a terminal are an error (exit `1`) instead of silently
+  opening the menu; flags without a command outside the menu
+  (`mycli --verbose`) print the help to stderr and exit `1` (was `0`).
+- **The same `command` twice anywhere in the menu is a config error**
+  (`duplicate_command`). Before, only siblings were checked, and argv routing
+  could reach only the first one.
+- `node-pty` moved from `optionalDependencies` to `devDependencies`: installing
+  vereda-cli no longer downloads a 63 MB native addon.
+- Minimum Node is **20.12** (required by `@clack/prompts` 1.9). CI now tests
+  Node 20, 22, 24 and 26.
+- `@clack/core` ^1.6.0 and `@clack/prompts` ^1.9.0; dev tooling updated
+  (vitest 4.1.12 fixes the dev-only audit advisories).
+- `exports` lists `types` first and exposes `./package.json`; `vereda-cli` and
+  `vereda-cli/run` share one chunk instead of bundling the code twice;
+  `sideEffects: false`.
+- Release workflow runs lint/typecheck/tests, checks the tag matches
+  `package.json`, and creates the GitHub Release from this changelog.
+
+### Added
+
+- `--help` / `-h` (command list) and `<command> --help` (usage, args with type,
+  alias, required, default and description), in every mode.
+- `--version` / `-v` printing the new `defineCLI({ version })`.
+- `ctx.signal`: an `AbortSignal` aborted on Ctrl+C.
+- `number` arg type (`--port 8080` → `8080`), with `default` and validation.
+- `alias` (one-character short flag, e.g. `-w`) and `description` on args.
+- Config validation: `reserved_arg` (args named `help` / `version` / `h` / `v`)
+  and `invalid_alias`.
+- `ArgValue` type export.
+
 ## [0.3.0] - 2026-06-01
 
 ### Added

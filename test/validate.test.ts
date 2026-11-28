@@ -35,14 +35,14 @@ describe('validateConfig — happy path', () => {
     expect(report.errors).toEqual([]);
   });
 
-  it('allows same command in different submenus (only siblings collide)', () => {
+  it('errors on the same command in different submenus (argv could reach only one)', () => {
     const report = validateConfig(
       makeConfig([
         { label: 'A', children: [{ label: 'X', command: 'x', action: noop }] },
         { label: 'B', children: [{ label: 'X', command: 'x', action: noop }] },
       ]),
     );
-    expect(report.errors).toEqual([]);
+    expect(report.errors.map((e) => e.code)).toEqual(['duplicate_command']);
   });
 });
 
@@ -219,5 +219,50 @@ describe('validateConfig — theme', () => {
       ),
     );
     expect(report.errors[0]?.code).toBe('invalid_symbol');
+  });
+});
+
+describe('validateConfig — arg names and aliases', () => {
+  it.each([['help'], ['version'], ['h'], ['v']])('errors on reserved arg name "%s"', (name) => {
+    const report = validateConfig(
+      makeConfig([{ label: 'X', command: 'x', args: { [name]: { type: 'boolean' } }, action: noop }]),
+    );
+    expect(report.errors[0]?.code).toBe('reserved_arg');
+  });
+
+  it('errors on an alias that is not a single character', () => {
+    const report = validateConfig(
+      makeConfig([
+        { label: 'X', command: 'x', args: { watch: { type: 'boolean', alias: 'ww' } }, action: noop },
+      ]),
+    );
+    expect(report.errors[0]?.code).toBe('invalid_alias');
+  });
+
+  it('errors on a reserved alias (h / v)', () => {
+    const report = validateConfig(
+      makeConfig([
+        { label: 'X', command: 'x', args: { verbose: { type: 'boolean', alias: 'v' } }, action: noop },
+      ]),
+    );
+    expect(report.errors[0]?.code).toBe('invalid_alias');
+  });
+
+  it('errors on an alias used twice or clashing with an arg name', () => {
+    const report = validateConfig(
+      makeConfig([
+        {
+          label: 'X',
+          command: 'x',
+          args: {
+            a: { type: 'boolean', alias: 'o' },
+            b: { type: 'boolean', alias: 'o' },
+            c: { type: 'boolean', alias: 'a' },
+          },
+          action: noop,
+        },
+      ]),
+    );
+    expect(report.errors.map((e) => e.code)).toEqual(['invalid_alias', 'invalid_alias']);
   });
 });

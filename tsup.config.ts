@@ -10,7 +10,7 @@ export default defineConfig({
   dts: { resolve: true },
   sourcemap: true,
   shims: false,
-  splitting: false,
+  splitting: true,
   clean: true,
   treeshake: true,
   external: ['@clack/core', '@clack/prompts', 'mri', 'picocolors'],

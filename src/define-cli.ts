@@ -57,6 +57,7 @@ export type {
   ActionSpinner,
   ArgDef,
   ArgsSchema,
+  ArgValue,
   CLIConfig,
   CliMode,
   ColorName,

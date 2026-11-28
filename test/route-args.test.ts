@@ -58,8 +58,8 @@ describe('routeArgs — empty argv', () => {
     expect(routeArgs(flatConfig, []).kind).toBe('empty-argv');
   });
 
-  it('returns empty-argv when only flags given (no positional)', () => {
-    expect(routeArgs(flatConfig, ['--help']).kind).toBe('empty-argv');
+  it('returns missing-command when only flags given (no positional)', () => {
+    expect(routeArgs(flatConfig, ['--verbose']).kind).toBe('missing-command');
   });
 });
 
@@ -236,5 +236,15 @@ describe('routeArgs — strict mode, positionals and rest', () => {
     const result = routeArgs(looseCfg, ['zip', 'Ingram/330']);
     if (result.kind !== 'matched') throw new Error('expected matched');
     expect(result.positionals).toEqual(['Ingram/330']);
+  });
+});
+
+describe('routeArgs — help / version flags are not routing errors', () => {
+  it('does not reject --help as an unknown flag', () => {
+    const r = routeArgs(
+      { name: 'x', menu: [{ label: 'B', command: 'b', action: () => undefined }] },
+      ['b', '--help'],
+    );
+    expect(r.kind).toBe('matched');
   });
 });

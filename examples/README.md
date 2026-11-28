@@ -23,6 +23,8 @@ Try it both ways:
 
 ```sh
 yarn example:devbox                                # menu (TTY) or help (non-TTY)
+yarn example:devbox --help                         # command list
+yarn example:devbox git:log --help                 # options of one command
 yarn example:devbox project:info
 yarn example:devbox git:log --limit 5 --oneline
 yarn example:devbox release:prepare --bump minor --dry

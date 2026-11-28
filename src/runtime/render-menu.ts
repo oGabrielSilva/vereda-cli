@@ -1,19 +1,17 @@
-import mri from 'mri';
-import { confirm, isCancel, select, text } from '@clack/prompts';
 import { isMenuCancel, runMenuSelect, type MenuOption } from '../renderer/menu-select.js';
 import type { ResolvedTheme } from '../theme/apply.js';
 import type {
   ActionErrorHandler,
-  ArgDef,
   ArgsSchema,
   InteractiveBehavior,
   MenuLeaf,
   MenuNode,
   ThemeConfig,
 } from '../types.js';
-import { createCtx } from './action-ctx.js';
 import { coerceArgsAgainstSchema } from './coerce-args.js';
-import { restoreTerminal } from './terminal.js';
+import { executeAction } from './execute.js';
+import { promptForArg, shouldPrompt } from './prompt-args.js';
+import { firstPositional } from './route-args.js';
 
 export type NavigationResult =
   | { readonly kind: 'completed'; readonly command: string }
@@ -27,6 +25,10 @@ const BACK = Symbol('vereda.back');
 const EXIT = Symbol('vereda.exit');
 
 type PickValue = MenuNode | typeof BACK | typeof EXIT;
+
+/** Lines the menu frame needs besides the options (title, bar end, scroll hints). */
+const MENU_CHROME_LINES = 4;
+const MIN_VISIBLE_ITEMS = 5;
 
 export interface NavigateMenuOptions {
   readonly menu: readonly MenuNode[];
@@ -57,17 +59,33 @@ export async function navigateMenu(opts: NavigateMenuOptions): Promise<Navigatio
   return result;
 }
 
+/**
+ * How many options fit on screen. Without it a menu taller than the terminal
+ * scrolls the frame itself and the redraw breaks.
+ */
+export function visibleItems(rows: number | undefined = process.stdout.rows): number | undefined {
+  if (rows === undefined || rows <= 0) return undefined;
+  return Math.max(MIN_VISIBLE_ITEMS, rows - MENU_CHROME_LINES);
+}
+
 async function navigateLevel(
   level: readonly MenuNode[],
   opts: NavigateMenuOptions,
   depth: number,
 ): Promise<LevelResult> {
+  // Remember the last pick so the cursor comes back to it after an action
+  // or after returning from a submenu.
+  let lastPicked: MenuNode | undefined;
+
   while (true) {
     const options = buildOptions(level, depth);
+    const maxItems = visibleItems();
     const picked = await runMenuSelect<PickValue>({
       options,
       message: depth === 0 ? opts.rootMessage ?? 'Menu principal' : 'Submenu',
       theme: opts.theme,
+      ...(maxItems !== undefined ? { maxItems } : {}),
+      ...(lastPicked !== undefined ? { initialValue: lastPicked } : {}),
     });
 
     if (isMenuCancel(picked)) return { kind: 'cancelled' };
@@ -75,6 +93,7 @@ async function navigateLevel(
     if (picked === EXIT) return { kind: 'exited' };
 
     const node = picked;
+    lastPicked = node;
     if ('children' in node) {
       const inner = await navigateLevel(node.children, opts, depth + 1);
       if (inner.kind === 'back') continue;
@@ -88,42 +107,24 @@ async function navigateLevel(
       continue;
     }
 
-    const cliCtx = createCtx({
-      command: node.command,
+    const mode: InteractiveBehavior = opts.interactive ?? 'loop';
+    const outcome = await executeAction({
+      leaf: node,
       args: collected,
       positionals: provided.positionals,
       rest: provided.rest,
-      ...(opts.themeConfig !== undefined ? { theme: opts.themeConfig } : {}),
+      theme: opts.theme,
+      ...(opts.themeConfig !== undefined ? { themeConfig: opts.themeConfig } : {}),
+      ...(opts.onActionError !== undefined ? { onActionError: opts.onActionError } : {}),
     });
 
-    const mode: InteractiveBehavior = opts.interactive ?? 'loop';
-
-    try {
-      await node.action(cliCtx);
-    } catch (err) {
-      if (opts.onActionError !== undefined) {
-        try {
-          await opts.onActionError(err, { command: node.command, args: collected });
-        } catch {
-          // A throwing error handler should never crash the menu.
-        }
-      } else {
-        process.stderr.write(`${opts.theme.messages.error}\n`);
-      }
-      if (mode === 'one-shot') {
-        return { kind: 'action-error', command: node.command, error: err };
-      }
-      continue;
-    } finally {
-      // An action may have opened its own prompts; restore the terminal so the
-      // next menu render starts from a clean stdin/cursor state.
-      restoreTerminal();
-    }
-
+    // Ctrl+C during an action ends the CLI (exit 130), in any mode.
+    if (outcome.kind === 'cancelled') return { kind: 'cancelled' };
     if (mode === 'one-shot') {
-      return { kind: 'completed', command: node.command };
+      return outcome.kind === 'error'
+        ? { kind: 'action-error', command: node.command, error: outcome.error }
+        : { kind: 'completed', command: node.command };
     }
-    continue;
   }
 }
 
@@ -136,14 +137,14 @@ function resolveProvided(leaf: MenuLeaf<ArgsSchema>, opts: NavigateMenuOptions):
   const empty: ProvidedArgs = { command: undefined, args: {}, positionals: [], rest: {} };
   if (opts.argv === undefined || opts.argv.length === 0) return empty;
 
-  const probe = mri([...opts.argv]);
-  const command = probe._[0];
-  if (typeof command !== 'string' || command !== leaf.command) return empty;
+  const command = firstPositional(opts.argv);
+  if (command !== leaf.command) return empty;
 
   const schema: ArgsSchema = leaf.args ?? {};
   const coerced = coerceArgsAgainstSchema(schema, opts.argv, {
     strict: opts.strict ?? true,
     dropPositionals: 1,
+    allowMissingRequired: true,
   });
   if (coerced.kind === 'arg-error') return empty;
 
@@ -172,25 +173,6 @@ function buildOptions(level: readonly MenuNode[], depth: number): MenuOption<Pic
   return opts;
 }
 
-type ArgPromptResult =
-  | { readonly kind: 'ok'; readonly value: unknown }
-  | { readonly kind: 'cancelled' };
-
-/**
- * Decide whether the interactive menu should prompt for an arg.
- * - Already provided via argv → never prompt (use the provided value).
- * - `prompt: true` → always prompt.
- * - `prompt: false` → never prompt (fall back to default / undefined).
- * - otherwise → prompt only when required. Booleans never prompt by default.
- */
-function shouldPrompt(def: ArgDef, alreadyProvided: boolean): boolean {
-  if (alreadyProvided) return false;
-  if (def.prompt === true) return true;
-  if (def.prompt === false) return false;
-  if (def.type === 'boolean') return false;
-  return def.required === true;
-}
-
 async function collectArgs(
   leaf: MenuLeaf<ArgsSchema>,
   provided: Record<string, unknown>,
@@ -203,8 +185,8 @@ async function collectArgs(
     if (alreadyProvided) continue;
 
     if (!shouldPrompt(def, alreadyProvided)) {
-      // Not prompting: fall back to a string default when present.
-      if (def.type === 'string' && def.default !== undefined) {
+      // Not prompting: fall back to a default when present.
+      if ((def.type === 'string' || def.type === 'number') && def.default !== undefined) {
         collected[name] = def.default;
       }
       continue;
@@ -215,31 +197,4 @@ async function collectArgs(
     if (result.value !== undefined) collected[name] = result.value;
   }
   return collected;
-}
-
-async function promptForArg(name: string, def: ArgDef): Promise<ArgPromptResult> {
-  switch (def.type) {
-    case 'boolean': {
-      const r = await confirm({ message: name });
-      if (isCancel(r)) return { kind: 'cancelled' };
-      return { kind: 'ok', value: r };
-    }
-    case 'string': {
-      const isRequired = def.required === true;
-      const baseOpts: Parameters<typeof text>[0] = { message: name };
-      if (def.default !== undefined) baseOpts.initialValue = def.default;
-      const r = await text(baseOpts);
-      if (isCancel(r)) return { kind: 'cancelled' };
-      if (typeof r === 'string' && r.length === 0 && isRequired) return { kind: 'cancelled' };
-      return { kind: 'ok', value: r };
-    }
-    case 'enum': {
-      const r = await select({
-        message: name,
-        options: def.options.map((o) => ({ value: o, label: o })),
-      });
-      if (isCancel(r)) return { kind: 'cancelled' };
-      return { kind: 'ok', value: r };
-    }
-  }
 }

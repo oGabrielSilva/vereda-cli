@@ -71,3 +71,65 @@ describe('coerceArgsAgainstSchema — strict / rest / positionals', () => {
     expect(r.positionals).toEqual(['a', 'b']);
   });
 });
+
+describe('coerceArgsAgainstSchema — number args', () => {
+  const schema: ArgsSchema = {
+    port: { type: 'number', required: true },
+    retries: { type: 'number', default: 3 },
+  };
+
+  it('coerces a numeric string to a number and applies a number default', () => {
+    const r = coerceArgsAgainstSchema(schema, ['serve', '--port', '8080']);
+    expect(r.kind).toBe('ok');
+    if (r.kind === 'ok') expect(r.args).toEqual({ port: 8080, retries: 3 });
+  });
+
+  it('accepts negatives and decimals', () => {
+    const r = coerceArgsAgainstSchema(schema, ['serve', '--port=-1', '--retries', '2.5']);
+    expect(r.kind).toBe('ok');
+    if (r.kind === 'ok') expect(r.args).toEqual({ port: -1, retries: 2.5 });
+  });
+
+  it('errors on a non-numeric value', () => {
+    const r = coerceArgsAgainstSchema(schema, ['serve', '--port', 'abc']);
+    expect(r.kind).toBe('arg-error');
+    if (r.kind === 'arg-error') {
+      expect(r.argName).toBe('port');
+      expect(r.reason).toContain('número');
+    }
+  });
+});
+
+describe('coerceArgsAgainstSchema — aliases', () => {
+  const schema: ArgsSchema = {
+    watch: { type: 'boolean', alias: 'w' },
+    out: { type: 'string', alias: 'o' },
+  };
+
+  it('maps a short alias to the declared name and does not treat it as unknown', () => {
+    const r = coerceArgsAgainstSchema(schema, ['build', '-w', '-o', 'dist']);
+    expect(r.kind).toBe('ok');
+    if (r.kind === 'ok') {
+      expect(r.args).toEqual({ watch: true, out: 'dist' });
+      expect(r.rest).toEqual({});
+    }
+  });
+
+  it('keeps aliases out of rest when strict:false', () => {
+    const r = coerceArgsAgainstSchema(schema, ['build', '-w', '--extra'], { strict: false });
+    expect(r.kind).toBe('ok');
+    if (r.kind === 'ok') expect(r.rest).toEqual({ extra: true });
+  });
+});
+
+describe('coerceArgsAgainstSchema — allowMissingRequired', () => {
+  it('returns missing required names instead of failing', () => {
+    const r = coerceArgsAgainstSchema(
+      { file: { type: 'string', required: true }, n: { type: 'number', required: true } },
+      ['conv'],
+      { allowMissingRequired: true },
+    );
+    expect(r.kind).toBe('ok');
+    if (r.kind === 'ok') expect(r.missing).toEqual(['file', 'n']);
+  });
+});

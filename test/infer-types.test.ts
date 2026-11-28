@@ -128,6 +128,44 @@ describe('defineMenuItem args inference', () => {
     });
   });
 
+  it('infers a string arg with a default as always present', () => {
+    defineMenuItem({
+      label: 'Deploy',
+      command: 'deploy',
+      args: { region: { type: 'string', default: 'us-east-1' } },
+      action: (ctx) => {
+        expectTypeOf(ctx.args.region).toEqualTypeOf<string>();
+      },
+    });
+  });
+
+  it('infers number args (optional, required and with default)', () => {
+    defineMenuItem({
+      label: 'Serve',
+      command: 'serve',
+      args: {
+        port: { type: 'number', required: true },
+        retries: { type: 'number', default: 3 },
+        delay: { type: 'number', alias: 'd' },
+      },
+      action: (ctx) => {
+        expectTypeOf(ctx.args.port).toEqualTypeOf<number>();
+        expectTypeOf(ctx.args.retries).toEqualTypeOf<number>();
+        expectTypeOf(ctx.args.delay).toEqualTypeOf<number | undefined>();
+      },
+    });
+  });
+
+  it('exposes ctx.signal as an AbortSignal', () => {
+    defineMenuItem({
+      label: 'S',
+      command: 's',
+      action: (ctx) => {
+        expectTypeOf(ctx.signal).toEqualTypeOf<AbortSignal>();
+      },
+    });
+  });
+
   it('handles leaves with no args', () => {
     defineMenuItem({
       label: 'Status',
@@ -222,5 +260,23 @@ describe('MenuLeaf and MenuBranch shapes', () => {
     expectTypeOf<Leaf>().toHaveProperty('command');
     expectTypeOf<Leaf>().toHaveProperty('action');
     expectTypeOf<Leaf>().toHaveProperty('label');
+  });
+});
+
+describe('plain (unwrapped) leaves', () => {
+  it('fall back to a wide but usable ctx.args type', () => {
+    defineCLI({
+      name: 'x',
+      menu: [
+        {
+          label: 'P',
+          command: 'p',
+          args: { n: { type: 'string', required: true } },
+          action: (ctx) => {
+            expectTypeOf(ctx.args.n).toEqualTypeOf<string | number | boolean | undefined>();
+          },
+        },
+      ],
+    });
   });
 });

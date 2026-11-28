@@ -29,17 +29,21 @@ const DEFAULT_ERROR = 'Algo deu errado.';
 /**
  * Translate the user-facing `ThemeConfig` into runtime helpers.
  *
- * Side-effect: forwards `messages` and `keyAliases` to `@clack/prompts.updateSettings`
- * so secondary prompts (text/confirm/select-enum used for args collection)
+ * Side-effect: always forwards `messages` (with the pt-BR defaults) and
+ * `keyAliases` to `@clack/prompts.updateSettings` so secondary prompts (text/confirm/select-enum used for args collection)
  * pick up the same cancel/error text and key bindings.
  */
 export function applyTheme(theme: ThemeConfig | undefined): ResolvedTheme {
-  if (theme?.messages !== undefined || theme?.keyAliases !== undefined) {
-    const settings: { messages?: { cancel?: string; error?: string }; aliases?: Record<string, KeyAction> } = {};
-    if (theme.messages !== undefined) settings.messages = theme.messages;
-    if (theme.keyAliases !== undefined) settings.aliases = { ...theme.keyAliases };
-    updateSettings(settings);
-  }
+  const messages: ResolvedMessages = {
+    cancel: theme?.messages?.cancel ?? DEFAULT_CANCEL,
+    error: theme?.messages?.error ?? DEFAULT_ERROR,
+  };
+
+  // Always forward the resolved messages (pt-BR defaults included), otherwise
+  // @clack/prompts falls back to its English "Canceled" / "Something went wrong".
+  const settings: { messages: ResolvedMessages; aliases?: Record<string, KeyAction> } = { messages };
+  if (theme?.keyAliases !== undefined) settings.aliases = { ...theme.keyAliases };
+  updateSettings(settings);
 
   const colors: ResolvedColors = {
     primary: resolveColorizer(theme?.colors?.primary, pc.cyan),
@@ -50,11 +54,6 @@ export function applyTheme(theme: ThemeConfig | undefined): ResolvedTheme {
   };
 
   const symbols = resolveSymbols(theme?.symbols);
-
-  const messages: ResolvedMessages = {
-    cancel: theme?.messages?.cancel ?? DEFAULT_CANCEL,
-    error: theme?.messages?.error ?? DEFAULT_ERROR,
-  };
 
   return { colors, symbols, messages };
 }
