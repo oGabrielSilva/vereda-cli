@@ -27,11 +27,18 @@ jobs:
           # Yarn 1 before Corepack is enabled; that fails for yarn@4.
           package-manager-cache: false
 
+      # Node 25+ no longer ships Corepack, and on Windows the runner's Yarn 1
+      # shim would win. 0.34.x is the last Corepack line that supports Node 20.
       - name: Enable Corepack
-        run: corepack enable
+        run: |
+          npm install -g corepack@0.34.7
+          corepack enable
 
+      # node-gyp's current undici no longer loads on Node 20 (EOL), so the
+      # node-pty dev dependency cannot be built there. Skip native builds on 20;
+      # the pty E2E test skips itself when node-pty is unavailable.
       - name: Install dependencies
-        run: yarn install --immutable
+        run: yarn install --immutable ${{ matrix.node == 20 && '--mode=skip-build' || '' }}
 
       - name: Lint
         run: yarn lint
