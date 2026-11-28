@@ -28,10 +28,13 @@ jobs:
 
       # Node 25+ no longer ships Corepack, and on Windows the runner's Yarn 1
       # shim would win. 0.34.x is the last Corepack line that supports Node 20.
+      # --force replaces the runner's preinstalled Yarn 1 shims (EEXIST on Windows).
       - name: Enable Corepack
+        shell: bash
         run: |
-          npm install -g corepack@0.34.7
+          npm install -g --force corepack@0.34.7
           corepack enable
+          yarn --version
 
       - name: Check tag matches package.json version
         run: |

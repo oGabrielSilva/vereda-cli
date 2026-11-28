@@ -29,10 +29,13 @@ jobs:
 
       # Node 25+ no longer ships Corepack, and on Windows the runner's Yarn 1
       # shim would win. 0.34.x is the last Corepack line that supports Node 20.
+      # --force replaces the runner's preinstalled Yarn 1 shims (EEXIST on Windows).
       - name: Enable Corepack
+        shell: bash
         run: |
-          npm install -g corepack@0.34.7
+          npm install -g --force corepack@0.34.7
           corepack enable
+          yarn --version
 
       # node-gyp's current undici no longer loads on Node 20 (EOL), so the
       # node-pty dev dependency cannot be built there. Skip native builds on 20;
