@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.0] - 2026-11-28
 
+### ⚠ Breaking changes
+
+`^0.3.0` does not pick up 0.4.0 automatically (in 0.x the minor is the
+breaking position). Check these before upgrading:
+
+- **The same `command` twice anywhere in the menu is now a config error**
+  (`duplicate_command`, exit `2`). Before, only siblings were checked, so
+  `{ label: 'A', children: [{ command: 'x' }] }` and
+  `{ label: 'B', children: [{ command: 'x' }] }` passed validation even though
+  `mycli x` could only ever reach the first one.
+  **Adapt:** give each leaf a unique command, e.g. `a:x` and `b:x`.
+- **Args named `help`, `version`, `h` or `v`, and aliases `h` / `v`, are
+  reserved** (`reserved_arg` / `invalid_alias`, exit `2`); they now belong to
+  `--help` / `--version`.
+  **Adapt:** rename the arg (e.g. `version` → `pkgVersion`, `help` → `showHelp`).
+- **In `mode: 'auto'`, a command on the line runs directly in a terminal too.**
+  `mycli build` used to open the menu in a TTY.
+  **Adapt:** nothing for most CLIs. To keep "always open the menu, pre-filled
+  from argv", set `mode: 'interactive-only'`.
+- **Unknown command in a terminal is an error** (exit `1`) instead of opening
+  the menu, and **flags without a command outside the menu** (`mycli --verbose`)
+  print the help to stderr and exit `1` instead of `0`.
+  **Adapt:** scripts that relied on exit `0` there should pass a command.
+- **Minimum Node is 20.12** (was 20.0), required by `@clack/prompts` 1.9.
+  **Adapt:** upgrade Node 20.0–20.11 to 20.12+ (or use 22 / 24).
+
 ### Fixed
 
 - **Spinners no longer outlive their action.** A spinner left running when an
